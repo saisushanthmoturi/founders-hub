@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
-import { adminDb } from "@/lib/firebase/admin";
-import { Collections } from "@/lib/firebase/collections";
+import { supabase } from "@/lib/firebase/admin";
 
 export async function GET() {
   const user = await getCurrentUser();
@@ -9,17 +8,26 @@ export async function GET() {
     return NextResponse.json({ error: "Forbidden. Admin access required." }, { status: 403 });
   }
 
-  const snapshot = await adminDb
-    .collection(Collections.VERIFICATION_QUEUE)
-    .orderBy("submittedAt", "desc")
-    .get();
+  const { data: items, error } = await supabase
+    .from("verification_queue")
+    .select("*")
+    .order("submitted_at", { ascending: false });
 
-  const items = snapshot.docs.map((doc) => ({
-    id: doc.id,
-    ...doc.data(),
+  if (error) {
+    console.error("Fetch verification queue error:", error);
+    return NextResponse.json({ items: [] });
+  }
+
+  // Format ID fields to map frontend mapping expectations
+  const formattedItems = (items || []).map((item: any) => ({
+    id: item.id,
+    name: item.name,
+    type: item.type,
+    status: item.status,
+    submittedAt: item.submitted_at,
   }));
 
-  return NextResponse.json({ items });
+  return NextResponse.json({ items: formattedItems });
 }
 
 export async function POST(request: Request) {
@@ -34,14 +42,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Item ID and action required" }, { status: 400 });
     }
 
-    const docRef = adminDb.collection(Collections.VERIFICATION_QUEUE).doc(id);
-    const docSnap = await docRef.get();
+    const { error: updateError } = await supabase
+      .from("verification_queue")
+      .update({ status: action })
+      .eq("id", id);
 
-    if (!docSnap.exists) {
-      return NextResponse.json({ error: "Item not found" }, { status: 404 });
+    if (updateError) {
+      console.error("Update verification item status error:", updateError);
+      return NextResponse.json({ error: "Failed to update item" }, { status: 500 });
     }
-
-    await docRef.update({ status: action });
 
     return NextResponse.json({ success: true, item: { id, status: action } });
   } catch (error) {

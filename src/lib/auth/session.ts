@@ -1,6 +1,4 @@
 import { cookies } from "next/headers";
-import { adminAuth, adminDb } from "@/lib/firebase/admin";
-import { Collections } from "@/lib/firebase/collections";
 
 export type UserRole = "STUDENT" | "FOUNDER" | "ADMIN";
 
@@ -13,7 +11,7 @@ export interface SessionUser {
 }
 
 /**
- * Verify the Firebase ID token from cookies and return the session user.
+ * Verify the custom JWT token from cookies against the backend server and return the session user.
  */
 export async function getCurrentUser(): Promise<SessionUser | null> {
   try {
@@ -21,20 +19,23 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     const token = cookieStore.get("cbit_session")?.value;
     if (!token) return null;
 
-    const decoded = await adminAuth.verifyIdToken(token);
-    const uid = decoded.uid;
+    // Verify token by querying the Express backend
+    const res = await fetch("http://localhost:5001/api/auth/me", {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+    });
 
-    // Fetch the user profile from Firestore
-    const userDoc = await adminDb.collection(Collections.USERS).doc(uid).get();
-    if (!userDoc.exists) return null;
+    if (!res.ok) return null;
 
-    const data = userDoc.data()!;
+    const data = await res.json();
     return {
-      id: uid,
-      email: data.email || decoded.email || "",
-      name: data.name || decoded.name || "",
-      role: (data.role as UserRole) || "STUDENT",
-      avatarUrl: data.avatarUrl || null,
+      id: data.user.id,
+      email: data.user.email,
+      name: data.user.name,
+      role: data.user.role as UserRole,
+      avatarUrl: data.user.avatarUrl || null,
     };
   } catch {
     return null;

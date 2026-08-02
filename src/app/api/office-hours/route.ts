@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
-import { adminDb } from "@/lib/firebase/admin";
-import { Collections } from "@/lib/firebase/collections";
-import { FieldValue } from "firebase-admin/firestore";
+import { supabase } from "@/lib/firebase/admin";
 
 export async function POST(request: Request) {
   try {
@@ -16,79 +14,77 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Slot ID required" }, { status: 400 });
     }
 
-    const slotRef = adminDb.collection(Collections.OFFICE_HOUR_SLOTS).doc(slotId);
-    const slotDoc = await slotRef.get();
+    // 1. Fetch Slot Details
+    const { data: slotData, error: slotError } = await supabase
+      .from("office_hour_slots")
+      .select("*")
+      .eq("id", slotId)
+      .maybeSingle();
 
-    if (!slotDoc.exists) {
+    if (slotError || !slotData) {
       return NextResponse.json({ error: "Office hour slot not found" }, { status: 404 });
     }
 
-    const slotData = slotDoc.data()!;
-
-    if (slotData.seatsLeft <= 0) {
+    if (slotData.seats_left <= 0) {
       return NextResponse.json({ error: "No seats left for this slot" }, { status: 400 });
     }
 
-    // Check for existing booking
-    const existingSnap = await adminDb
-      .collection(Collections.OFFICE_HOUR_BOOKINGS)
-      .where("slotId", "==", slotId)
-      .where("userId", "==", user.id)
-      .limit(1)
-      .get();
+    // 2. Check for existing booking
+    const { data: existingBooking } = await supabase
+      .from("office_hour_bookings")
+      .select("*")
+      .eq("slot_id", slotId)
+      .eq("user_id", user.id)
+      .maybeSingle();
 
-    if (!existingSnap.empty) {
+    if (existingBooking) {
       return NextResponse.json({ error: "You have already booked this slot" }, { status: 400 });
     }
 
-    // Use a transaction for atomic seat decrement
-    const result = await adminDb.runTransaction(async (transaction) => {
-      const freshSlot = await transaction.get(slotRef);
-      const freshData = freshSlot.data()!;
+    // 3. Create Booking
+    const { error: bookingError } = await supabase
+      .from("office_hour_bookings")
+      .insert([{
+        slot_id: slotId,
+        user_id: user.id,
+      }]);
 
-      if (freshData.seatsLeft <= 0) {
-        throw new Error("No seats left");
-      }
+    if (bookingError) throw bookingError;
 
-      // Create booking
-      const bookingRef = adminDb.collection(Collections.OFFICE_HOUR_BOOKINGS).doc();
-      transaction.set(bookingRef, {
-        slotId,
-        userId: user.id,
-        bookedAt: new Date().toISOString(),
-      });
+    // 4. Decrement seats left
+    const newSeats = slotData.seats_left - 1;
+    const { error: updateError } = await supabase
+      .from("office_hour_slots")
+      .update({ seats_left: newSeats })
+      .eq("id", slotId);
 
-      // Decrement seats
-      transaction.update(slotRef, {
-        seatsLeft: FieldValue.increment(-1),
-      });
+    if (updateError) throw updateError;
 
-      return freshData.seatsLeft - 1;
-    });
-
-    // Look up founder name for notification
+    // 5. Look up founder name for notification
     let founderName = "a founder";
-    if (slotData.founderProfileId) {
-      const fpDoc = await adminDb
-        .collection(Collections.FOUNDER_PROFILES)
-        .doc(slotData.founderProfileId)
-        .get();
-      if (fpDoc.exists) {
-        founderName = fpDoc.data()?.name || founderName;
+    if (slotData.founder_profile_id) {
+      const { data: founderUser } = await supabase
+        .from("users")
+        .select("name")
+        .eq("id", slotData.founder_profile_id)
+        .maybeSingle();
+      if (founderUser) {
+        founderName = founderUser.name;
       }
     }
 
-    // Create notification
-    await adminDb.collection(Collections.NOTIFICATIONS).add({
-      userId: user.id,
-      title: "Office hour booked",
-      detail: `You booked an office hour with ${founderName} on "${slotData.topic}".`,
-      type: "office-hour",
-      read: false,
-      createdAt: new Date().toISOString(),
-    });
+    // 6. Create notification
+    await supabase
+      .from("notifications")
+      .insert([{
+        user_id: user.id,
+        title: "Office hour booked",
+        detail: `You booked an office hour with ${founderName} on "${slotData.topic || "General Discussion"}".`,
+        type: "office-hour",
+        read: false,
+      }]);
 
-    return NextResponse.json({ success: true, seatsLeft: result });
+    return NextResponse.json({ success: true, seatsLeft: newSeats });
   } catch (error) {
     console.error("Office Hour Booking API Error:", error);
     return NextResponse.json({ error: "Server error" }, { status: 500 });

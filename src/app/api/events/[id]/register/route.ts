@@ -1,8 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
-import { adminDb } from "@/lib/firebase/admin";
-import { Collections } from "@/lib/firebase/collections";
-import { FieldValue } from "firebase-admin/firestore";
+import { supabase } from "@/lib/firebase/admin";
 
 export async function POST(
   request: Request,
@@ -16,61 +14,85 @@ export async function POST(
       return NextResponse.json({ error: "Unauthorized. Please sign in." }, { status: 401 });
     }
 
-    const eventRef = adminDb.collection(Collections.EVENTS).doc(eventId);
-    const eventDoc = await eventRef.get();
+    // 1. Fetch Event Details
+    const { data: eventData, error: evError } = await supabase
+      .from("events")
+      .select("*")
+      .eq("id", eventId)
+      .maybeSingle();
 
-    if (!eventDoc.exists) {
+    if (evError || !eventData) {
       return NextResponse.json({ error: "Event not found" }, { status: 404 });
     }
 
-    const eventData = eventDoc.data()!;
+    // 2. Check existing registration
+    const { data: existingReg } = await supabase
+      .from("event_registrations")
+      .select("*")
+      .eq("event_id", eventId)
+      .eq("user_id", user.id)
+      .maybeSingle();
 
-    // Check capacity
-    if (eventData.registeredCount >= eventData.seats) {
-      return NextResponse.json({ error: "Event is fully booked" }, { status: 400 });
-    }
-
-    // Check existing registration
-    const existingSnap = await adminDb
-      .collection(Collections.EVENT_REGISTRATIONS)
-      .where("eventId", "==", eventId)
-      .where("userId", "==", user.id)
-      .limit(1)
-      .get();
-
-    if (!existingSnap.empty) {
+    if (existingReg) {
       // Unregister / cancel RSVP
-      const regDoc = existingSnap.docs[0];
-      await adminDb.collection(Collections.EVENT_REGISTRATIONS).doc(regDoc.id).delete();
-      await eventRef.update({ registeredCount: FieldValue.increment(-1) });
+      const { error: delError } = await supabase
+        .from("event_registrations")
+        .delete()
+        .eq("id", existingReg.id);
+
+      if (delError) throw delError;
+
+      const newRegCount = Math.max(0, eventData.registered - 1);
+      const { error: updateError } = await supabase
+        .from("events")
+        .update({ registered: newRegCount })
+        .eq("id", eventId);
+
+      if (updateError) throw updateError;
+
       return NextResponse.json({
         registered: false,
-        registeredCount: eventData.registeredCount - 1,
+        registeredCount: newRegCount,
       });
     }
 
-    // Create registration
-    await adminDb.collection(Collections.EVENT_REGISTRATIONS).add({
-      eventId,
-      userId: user.id,
-      registeredAt: new Date().toISOString(),
-    });
+    // 3. Check capacity
+    if (eventData.registered >= eventData.seats) {
+      return NextResponse.json({ error: "Event is fully booked" }, { status: 400 });
+    }
 
-    await eventRef.update({ registeredCount: FieldValue.increment(1) });
+    // 4. Create registration
+    const { error: insError } = await supabase
+      .from("event_registrations")
+      .insert([{
+        event_id: eventId,
+        user_id: user.id,
+      }]);
 
-    // Send notification
-    await adminDb.collection(Collections.NOTIFICATIONS).add({
-      userId: user.id,
-      title: "Event registration confirmed",
-      detail: `You are registered for ${eventData.title}.`,
-      type: "event",
-      read: false,
-      createdAt: new Date().toISOString(),
-    });
+    if (insError) throw insError;
+
+    const newRegCount = eventData.registered + 1;
+    const { error: updateError } = await supabase
+      .from("events")
+      .update({ registered: newRegCount })
+      .eq("id", eventId);
+
+    if (updateError) throw updateError;
+
+    // 5. Send notification
+    await supabase
+      .from("notifications")
+      .insert([{
+        user_id: user.id,
+        title: "Event registration confirmed",
+        detail: `You are registered for ${eventData.title}.`,
+        type: "event",
+        read: false,
+      }]);
 
     return NextResponse.json({
       registered: true,
-      registeredCount: eventData.registeredCount + 1,
+      registeredCount: newRegCount,
     });
   } catch (error) {
     console.error("Register Event API Error:", error);

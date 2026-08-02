@@ -39,7 +39,7 @@ function getFormattedDate() {
 
 export function HeaderBar() {
   const pathname = usePathname();
-  const { user } = useAuth();
+  const { user, logout } = useAuth();
 
   return (
     <header className="sticky top-4 z-30">
@@ -66,13 +66,23 @@ export function HeaderBar() {
           </Button>
 
           {user ? (
-            <Link href={user.role === "ADMIN" ? "/admin" : "/profile"}>
-              <Avatar className="h-9 w-9 rounded-xl border border-border">
-                <AvatarFallback className="text-xs bg-accent text-accent-foreground">
-                  {getInitials(user.name)}
-                </AvatarFallback>
-              </Avatar>
-            </Link>
+            <div className="flex items-center gap-2">
+              <Link href={user.role === "ADMIN" ? "/admin" : "/profile"} title="Go to Dashboard">
+                <Avatar className="h-9 w-9 rounded-xl border border-border hover:opacity-85 transition">
+                  <AvatarFallback className="text-xs bg-accent text-accent-foreground font-semibold">
+                    {getInitials(user.name)}
+                  </AvatarFallback>
+                </Avatar>
+              </Link>
+              <Button 
+                onClick={logout} 
+                variant="ghost" 
+                size="sm" 
+                className="rounded-xl text-xs gap-1 text-muted-foreground hover:text-danger hover:bg-danger/5"
+              >
+                Sign Out
+              </Button>
+            </div>
           ) : (
             <Button asChild variant="soft" size="sm" className="rounded-2xl">
               <Link href="/auth">

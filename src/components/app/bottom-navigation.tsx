@@ -6,6 +6,7 @@ import {
   BriefcaseBusiness,
   CalendarDays,
   Home,
+  Network,
   Rocket,
   UserRound,
   UsersRound,
@@ -21,6 +22,7 @@ const iconMap = {
   briefcase: BriefcaseBusiness,
   calendar: CalendarDays,
   user: UserRound,
+  network: Network,
 } as const;
 
 function isActive(pathname: string, href: string) {

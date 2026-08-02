@@ -6,6 +6,7 @@ export const siteConfig = {
 
 export const navigationItems = [
   { label: "Home", href: "/", icon: "home" },
+  { label: "My Network", href: "/network", icon: "network" },
   { label: "Founders", href: "/founders", icon: "users" },
   { label: "Startups", href: "/startups", icon: "rocket" },
   { label: "Internships", href: "/internships", icon: "briefcase" },
@@ -34,6 +35,7 @@ export const authRoles = [
 
 export const pageTitles: Array<[string, string]> = [
   ["/", "Today"],
+  ["/network", "My network"],
   ["/founders", "Founder directory"],
   ["/startups", "Startup radar"],
   ["/internships", "Open roles"],

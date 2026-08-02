@@ -62,7 +62,7 @@ export function DashboardClient({
           <Rocket className="h-12 w-12 text-muted-foreground/40" />
           <h2 className="text-lg font-semibold">Setting up the network</h2>
           <p className="text-sm text-muted-foreground">
-            No data found yet. Please seed your Firebase database or add founders and startups.
+            No data found yet. Please seed your Supabase database or add founders and startups.
           </p>
         </div>
       </AnimatedPage>

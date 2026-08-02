@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { getCurrentUser } from "@/lib/auth/session";
-import { adminDb } from "@/lib/firebase/admin";
-import { Collections } from "@/lib/firebase/collections";
+import { supabase } from "@/lib/firebase/admin";
 
 export async function POST(request: Request) {
   try {
@@ -15,41 +14,52 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "Founder and topic required" }, { status: 400 });
     }
 
-    // Find founder profile by slug
-    const founderSnap = await adminDb
-      .collection(Collections.FOUNDER_PROFILES)
-      .where("slug", "==", founderSlug)
-      .limit(1)
-      .get();
+    // 1. Find founder profile by slug
+    const { data: fp, error: fpError } = await supabase
+      .from("founder_profiles")
+      .select("user_id")
+      .eq("slug", founderSlug)
+      .maybeSingle();
 
-    if (founderSnap.empty) {
+    if (fpError || !fp) {
       return NextResponse.json({ error: "Founder profile not found" }, { status: 404 });
     }
 
-    const founderDoc = founderSnap.docs[0];
-    const founderData = founderDoc.data();
+    // 2. Fetch founder name
+    const { data: founderUser } = await supabase
+      .from("users")
+      .select("name")
+      .eq("id", fp.user_id)
+      .maybeSingle();
+    
+    const founderName = founderUser ? founderUser.name : "founder";
 
-    // Create mentorship request
-    const requestRef = await adminDb.collection(Collections.MENTORSHIP_REQUESTS).add({
-      studentId: user.id,
-      founderProfileId: founderDoc.id,
-      topic,
-      message: message || null,
-      status: "Pending",
-      createdAt: new Date().toISOString(),
-    });
+    // 3. Create mentorship request
+    const { data: reqData, error: reqError } = await supabase
+      .from("mentorship_requests")
+      .insert([{
+        student_id: user.id,
+        founder_profile_id: fp.user_id,
+        topic: topic,
+        status: "Pending",
+      }])
+      .select("id")
+      .single();
 
-    // Notify student
-    await adminDb.collection(Collections.NOTIFICATIONS).add({
-      userId: user.id,
-      title: "Mentorship request sent",
-      detail: `Your request to ${founderData.name} regarding "${topic}" has been submitted.`,
-      type: "mentorship",
-      read: false,
-      createdAt: new Date().toISOString(),
-    });
+    if (reqError) throw reqError;
 
-    return NextResponse.json({ success: true, requestItem: { id: requestRef.id } });
+    // 4. Notify student
+    await supabase
+      .from("notifications")
+      .insert([{
+        user_id: user.id,
+        title: "Mentorship request sent",
+        detail: `Your request to ${founderName} regarding "${topic}" has been submitted.`,
+        type: "mentorship",
+        read: false,
+      }]);
+
+    return NextResponse.json({ success: true, requestItem: { id: reqData.id } });
   } catch (error) {
     console.error("Mentorship Request API Error:", error);
     return NextResponse.json({ error: "Server error" }, { status: 500 });

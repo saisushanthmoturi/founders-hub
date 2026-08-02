@@ -1,16 +1,7 @@
 "use client";
 
 import React, { createContext, useContext, useEffect, useState } from "react";
-import {
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword,
-  signOut,
-  onAuthStateChanged,
-  type User as FirebaseUser,
-} from "firebase/auth";
-import { doc, getDoc, setDoc } from "firebase/firestore";
-import { auth, firestore } from "@/lib/firebase/config";
-import { Collections } from "@/lib/firebase/collections";
+import { useRouter } from "next/navigation";
 import type { UserRole } from "./session";
 
 export interface SessionUser {
@@ -30,6 +21,13 @@ interface AuthContextType {
     password: string,
     name: string,
     role: UserRole,
+    extraFields?: {
+      program?: string;
+      year?: string;
+      company?: string;
+      startupStage?: string;
+      adminSecret?: string;
+    }
   ) => Promise<{ success: boolean; error?: string }>;
   logout: () => Promise<void>;
   refreshUser: () => Promise<void>;
@@ -37,35 +35,15 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
-async function fetchUserProfile(firebaseUser: FirebaseUser): Promise<SessionUser | null> {
-  try {
-    const userDoc = await getDoc(doc(firestore, Collections.USERS, firebaseUser.uid));
-    if (userDoc.exists()) {
-      const data = userDoc.data();
-      return {
-        id: firebaseUser.uid,
-        email: data.email || firebaseUser.email || "",
-        name: data.name || firebaseUser.displayName || "",
-        role: (data.role as UserRole) || "STUDENT",
-        avatarUrl: data.avatarUrl || null,
-      };
-    }
-    return null;
-  } catch {
-    return null;
-  }
-}
-
 /**
- * Sync the Firebase ID token to an HTTP-only cookie via server API.
+ * Sync the custom backend JWT token to the Next.js session cookie
  */
-async function syncTokenToCookie(firebaseUser: FirebaseUser | null) {
-  if (firebaseUser) {
-    const idToken = await firebaseUser.getIdToken();
+async function syncTokenToCookie(token: string | null) {
+  if (token) {
     await fetch("/api/auth/session", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ idToken }),
+      body: JSON.stringify({ idToken: token }),
     });
   } else {
     await fetch("/api/auth/session", { method: "DELETE" });
@@ -75,45 +53,98 @@ async function syncTokenToCookie(firebaseUser: FirebaseUser | null) {
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<SessionUser | null>(null);
   const [loading, setLoading] = useState(true);
+  const router = useRouter();
+
+  const fetchProfileFromBackend = async (token: string): Promise<SessionUser | null> => {
+    try {
+      const res = await fetch("http://localhost:5001/api/auth/me", {
+        method: "GET",
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      });
+
+      if (res.ok) {
+        const data = await res.json();
+        return {
+          id: data.user.id,
+          email: data.user.email,
+          name: data.user.name,
+          role: data.user.role as UserRole,
+          avatarUrl: data.user.avatarUrl || null,
+        };
+      }
+      return null;
+    } catch (err) {
+      console.warn("Backend profile fetch failed. The server might be offline:", err);
+      return null;
+    }
+  };
 
   const refreshUser = async () => {
-    const firebaseUser = auth.currentUser;
-    if (firebaseUser) {
-      const profile = await fetchUserProfile(firebaseUser);
+    const token = localStorage.getItem("backend_auth_token");
+    if (token) {
+      const profile = await fetchProfileFromBackend(token);
       setUser(profile);
     } else {
       setUser(null);
     }
   };
 
+  // Restore user session on startup
   useEffect(() => {
-    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (firebaseUser) {
-        const profile = await fetchUserProfile(firebaseUser);
-        setUser(profile);
-        // Sync token to cookie for server-side auth
-        await syncTokenToCookie(firebaseUser);
-      } else {
-        setUser(null);
-        await syncTokenToCookie(null);
+    const initializeAuth = async () => {
+      const token = localStorage.getItem("backend_auth_token");
+      if (token) {
+        const profile = await fetchProfileFromBackend(token);
+        if (profile) {
+          setUser(profile);
+          await syncTokenToCookie(token);
+        } else {
+          // Token is invalid/expired
+          localStorage.removeItem("backend_auth_token");
+          setUser(null);
+          await syncTokenToCookie(null);
+        }
       }
       setLoading(false);
-    });
+    };
 
-    return () => unsubscribe();
+    initializeAuth();
   }, []);
 
   const login = async (email: string, password: string) => {
     try {
-      const credential = await signInWithEmailAndPassword(auth, email, password);
-      const profile = await fetchUserProfile(credential.user);
-      setUser(profile);
-      await syncTokenToCookie(credential.user);
+      const res = await fetch("http://localhost:5001/api/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email, password }),
+      });
+
+      const data = await res.json();
+
+      if (!res.ok) {
+        return { success: false, error: data.error || "Login failed" };
+      }
+
+      localStorage.setItem("backend_auth_token", data.token);
+      
+      const sessionUser: SessionUser = {
+        id: data.user.id,
+        email: data.user.email,
+        name: data.user.name,
+        role: data.user.role as UserRole,
+        avatarUrl: data.user.avatarUrl || null,
+      };
+
+      setUser(sessionUser);
+      await syncTokenToCookie(data.token);
       return { success: true };
-    } catch (error: unknown) {
-      const message =
-        error instanceof Error ? error.message : "Login failed";
-      return { success: false, error: message };
+    } catch (err) {
+      return { 
+        success: false, 
+        error: "Could not connect to the backend server. Please verify the Express app is running." 
+      };
     }
   };
 
@@ -122,51 +153,61 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     password: string,
     name: string,
     role: UserRole,
+    extraFields?: {
+      program?: string;
+      year?: string;
+      company?: string;
+      startupStage?: string;
+      adminSecret?: string;
+    }
   ) => {
     try {
-      const credential = await createUserWithEmailAndPassword(auth, email, password);
-      const uid = credential.user.uid;
-
-      // Create user profile in Firestore
-      await setDoc(doc(firestore, Collections.USERS, uid), {
-        email: email.toLowerCase().trim(),
+      const payload = {
+        email,
+        password,
         name,
         role,
-        avatarUrl: null,
-        headline: "",
-        program: "",
-        year: "",
-        linkedIn: "",
-        github: "",
-        resumeUrl: "",
-        skills: [],
-        projects: [],
-        startupInterests: [],
-        savedStartupSlugs: [],
-        createdAt: new Date().toISOString(),
+        ...extraFields
+      };
+
+      const res = await fetch("http://localhost:5001/api/auth/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
       });
 
-      const profile: SessionUser = {
-        id: uid,
-        email,
-        name,
-        role,
-        avatarUrl: null,
+      const data = await res.json();
+
+      if (!res.ok) {
+        return { success: false, error: data.error || "Registration failed" };
+      }
+
+      localStorage.setItem("backend_auth_token", data.token);
+
+      const sessionUser: SessionUser = {
+        id: data.user.id,
+        email: data.user.email,
+        name: data.user.name,
+        role: data.user.role as UserRole,
+        avatarUrl: data.user.avatarUrl || null,
       };
-      setUser(profile);
-      await syncTokenToCookie(credential.user);
+
+      setUser(sessionUser);
+      await syncTokenToCookie(data.token);
       return { success: true };
-    } catch (error: unknown) {
-      const message =
-        error instanceof Error ? error.message : "Registration failed";
-      return { success: false, error: message };
+    } catch (err) {
+      return { 
+        success: false, 
+        error: "Could not connect to the backend server. Please verify the Express app is running." 
+      };
     }
   };
 
   const logout = async () => {
-    await signOut(auth);
+    localStorage.removeItem("backend_auth_token");
     setUser(null);
     await syncTokenToCookie(null);
+    router.push("/auth");
   };
 
   return (
